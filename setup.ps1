@@ -145,7 +145,21 @@ if ($LASTEXITCODE -ne 0) {
 }
 Remove-Item Env:EMBEDDING_BACKEND -ErrorAction SilentlyContinue
 Write-Host "  [ok] Self-tests passed"
+# 4.5 Pre-cache the embedding model so first app startup does not time out
+Write-Host "  [..] Ensuring embedding model is cached locally..."
+$env:HF_HUB_DOWNLOAD_TIMEOUT = "300"
 
+Invoke-Native {
+    & $venvPy -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5')"
+}
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  [X] Failed to download embedding model BAAI/bge-small-en-v1.5" -ForegroundColor Red
+    Write-Host "      If Hugging Face is slow or blocked, set: $env:HF_ENDPOINT = 'https://hf-mirror.com'" -ForegroundColor Yellow
+    Read-Host "  Press Enter to exit"
+    exit 1
+}
+Write-Host "  [ok] Embedding model cached"
 Write-Host ""
 Write-Host "  Setup complete. Starting Fortis..." -ForegroundColor Green
 Write-Host "  (First chat message downloads the AI model - about 3.4 GB, one time.)"
