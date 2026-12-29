@@ -23,13 +23,12 @@ router) don't need to know or care which path ran.
 """
 import json
 import logging
-from typing import List, Dict, Tuple
-
+from typing import List, Dict, Tuple, get_args
 from . import vectorstore, store, progress
 from .config import settings
 from engine import chat
-from .reports.schema import SecurityReport
 from .token_utils import count_tokens
+from .reports.schema import SecurityReport, FrameworkName
 from .structured import is_valid_mermaid
 
 logger = logging.getLogger(__name__)
@@ -43,7 +42,9 @@ FRAMEWORK_PROBE_QUERIES = [
 ]
 
 # ---- Prompts ----------------------------------------------------------
-
+_FRAMEWORK_OPTIONS = " | ".join(
+    json.dumps(name) for name in get_args(FrameworkName)
+)
 FLAT_SYSTEM_PROMPT = """You are Fortis, a senior cybersecurity consultant. You will be \
 given excerpts from a client's uploaded documents/configs/code plus relevant security \
 framework controls. Produce a structured security assessment as JSON ONLY -- no prose \
@@ -62,7 +63,7 @@ Respond with a single JSON object matching exactly this shape:
       "description": string,
       "evidence": string,
       "source_file": string or null,
-      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | null,
+        "framework": """ + _FRAMEWORK_OPTIONS + """ | null,
       "control_id": string or null,
       "remediation": string
     }
@@ -132,7 +133,7 @@ Respond with a single JSON object matching exactly this shape:
       "description": string,
       "evidence": string,
       "source_file": string or null,
-      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | null,
+        "framework": """ + _FRAMEWORK_OPTIONS + """ | null,
       "control_id": string or null,
       "remediation": string
     }
@@ -221,7 +222,14 @@ async def _call_json_once(system_prompt: str, user_content: str) -> Dict:
         temperature=0.1,
         json_mode=True,
     )
-    return _parse_json_response(raw)
+    try:
+        return _parse_json_response(raw)
+    except (json.JSONDecodeError, ValueError) as e:
+        logger.error(
+            "JSON parse failed: %s | len=%d | head=%r | tail=%r",
+            e, len(raw), raw[:300], raw[-300:]
+        )
+        raise
 
 
 def _parse_json_response(text: str) -> Dict:

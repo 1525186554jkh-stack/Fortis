@@ -560,6 +560,21 @@ function updateComposerState() {
 }
 
 /* ---------- chat ---------- */
+function wireReportLinks(root) {
+  if (!root) return;
+  root.querySelectorAll('a[href^="/report/download/"]').forEach((a) => {
+    if (a.dataset.downloadBound === '1') return;
+    a.dataset.downloadBound = '1';
+    a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      fetch('/api/open-external', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: location.origin + a.getAttribute('href') }),
+      }).catch(() => { location.href = a.getAttribute('href'); });
+    });
+  });
+}
 function addMsg(role, text, cls = '') {
   const empty = $('empty');
   if (empty) empty.remove();
@@ -569,7 +584,10 @@ function addMsg(role, text, cls = '') {
     <div class="bubble ${cls}"></div>`;
   const bubbleEl = wrap.querySelector('.bubble');
   bubbleEl.innerHTML = role === 'user' ? esc(text).replace(/\n/g, '<br>') : renderMd(text);
-  if (role === 'assistant') enhanceMermaid(bubbleEl);
+  if (role === 'assistant') {
+  enhanceMermaid(bubbleEl);
+  wireReportLinks(bubbleEl);
+  }
   $('chat-inner').appendChild(wrap);
   $('chat').scrollTop = $('chat').scrollHeight;
   return wrap.querySelector('.bubble');
@@ -646,18 +664,7 @@ async function send() {
     if (history.length > 16) history = history.slice(-16);
     // report download links must leave the app shell (pywebview) instead of
     // navigating the window; open them in the system browser
-    const lastBubble = bubble;
-    if (lastBubble && lastBubble.querySelector('a[href^="/report/download/"]')) {
-      lastBubble.querySelectorAll('a[href^="/report/download/"]').forEach((a) => {
-        a.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          fetch('/api/open-external', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: location.origin + a.getAttribute('href') }),
-          }).catch(() => { location.href = a.getAttribute('href'); });
-        });
-      });
-    }
+    wireReportLinks(bubble);
     status('');
   } catch (e) {
     if (bubble) { bubble.innerHTML = renderMd('⚠️ ' + (e.message || 'Request failed')); enhanceMermaid(bubble); }

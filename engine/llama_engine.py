@@ -28,7 +28,7 @@ _STATE: dict = {
     "offload_level": None,
 }
 
-_STOP_TOKENS = ["<|im_end|>", "</think>"]
+_STOP_TOKENS = ["<|im_end|>"]
 
 
 def current_model_path() -> Optional[str]:
@@ -302,14 +302,18 @@ def _extract_json_text(raw: str) -> str:
     return text
 
 
-def _complete(llm, messages, temperature, max_tokens, stream=False):
-    return llm.create_chat_completion(
-        messages=messages,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        stop=_STOP_TOKENS,
-        stream=stream,
-    )
+def _complete(llm, messages, temperature, max_tokens, stream=False, json_mode=False):
+    kwargs = {
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stop": _STOP_TOKENS,
+        "stream": stream,
+    }
+    if json_mode and not stream:
+        kwargs["response_format"] = {"type": "json_object"}
+    return llm.create_chat_completion(**kwargs)
+
 
 
 async def chat(
@@ -321,14 +325,33 @@ async def chat(
     ensure_loaded()
     llm = _STATE["model"]
     loop = asyncio.get_running_loop()
-    # Resolve the default outside the executor closure: assigning to
-    # max_tokens inside run() would make it a closure-local name and the
-    # first read would raise UnboundLocalError.
-    limit = max_tokens if max_tokens is not None else (3072 if json_mode else 2048)
+
+    if max_tokens is not None:
+        limit = max_tokens
+    elif json_mode:
+        limit = 1800
+    else:
+        limit = 2048
 
     def run() -> str:
-        out = _complete(llm, messages, temperature, limit)
+        t0 = time.perf_counter()
+        logger.info("LLM generation started, max_tokens=%d", limit)
+        out = _complete(
+            llm,
+            messages,
+            temperature,
+            limit,
+            json_mode=json_mode,
+        )
         content = out["choices"][0]["message"].get("content", "") or ""
+        if json_mode:
+            logger.info(
+                 "LLM complete: %.1fs | finish_reason=%s | len=%d | head=%r | tail=%r",
+                time.perf_counter() - t0,
+                out["choices"][0].get("finish_reason"),
+                len(content), content[:300], content[-300:]
+            )
+
         content = _clean(content)
         if json_mode:
             content = _extract_json_text(content)
