@@ -11,7 +11,6 @@ template is applied by llama.cpp; Qwen3.5 emits clean content without
 reasoning tags at these temperatures.
 """
 import asyncio
-import json
 import logging
 import os
 import threading
@@ -23,6 +22,7 @@ from core.config import settings
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
+_INFER_LOCK = threading.Lock()
 _STATE: dict = {
     "model": None, "path": None, "error": None, "loading": False,
     "offload_level": None,
@@ -302,7 +302,14 @@ def _extract_json_text(raw: str) -> str:
     return text
 
 
-def _complete(llm, messages, temperature, max_tokens, stream=False, json_mode=False):
+def _complete(
+    llm,
+    messages,
+    temperature,
+    max_tokens,
+    stream=False,
+    json_mode=False,
+):
     kwargs = {
         "messages": messages,
         "max_tokens": max_tokens,
@@ -310,10 +317,10 @@ def _complete(llm, messages, temperature, max_tokens, stream=False, json_mode=Fa
         "stop": _STOP_TOKENS,
         "stream": stream,
     }
+
     if json_mode and not stream:
         kwargs["response_format"] = {"type": "json_object"}
     return llm.create_chat_completion(**kwargs)
-
 
 
 async def chat(
@@ -329,27 +336,28 @@ async def chat(
     if max_tokens is not None:
         limit = max_tokens
     elif json_mode:
-        limit = 1800
+        limit = 6000
     else:
         limit = 2048
 
     def run() -> str:
         t0 = time.perf_counter()
         logger.info("LLM generation started, max_tokens=%d", limit)
-        out = _complete(
-            llm,
-            messages,
-            temperature,
-            limit,
-            json_mode=json_mode,
-        )
+        with _INFER_LOCK:
+            out = _complete(
+                llm,
+                messages,
+                temperature,
+                limit,
+                json_mode=json_mode,
+            )
         content = out["choices"][0]["message"].get("content", "") or ""
         if json_mode:
             logger.info(
-                 "LLM complete: %.1fs | finish_reason=%s | len=%d | head=%r | tail=%r",
+                "LLM complete: %.1fs | finish_reason=%s | len=%d",
                 time.perf_counter() - t0,
                 out["choices"][0].get("finish_reason"),
-                len(content), content[:300], content[-300:]
+                len(content),
             )
 
         content = _clean(content)
@@ -370,18 +378,15 @@ async def chat_stream(
 
     def run():
         try:
-            stream = _complete(llm, messages, temperature, 2048, stream=True)
-            in_reasoning = False
-            for part in stream:
-                delta = part["choices"][0].get("delta", {})
-                piece = delta.get("content") or ""
-                reasoning = delta.get("reasoning_content") or ""
-                if piece and "</think>" in piece:
-                    piece = piece.split("</think>")[-1]
-                if piece:
-                    loop.call_soon_threadsafe(queue.put_nowait, ("t", piece))
-                elif reasoning and not in_reasoning:
-                    in_reasoning = True  # suppress reasoning from the UI stream
+            with _INFER_LOCK:
+                stream = _complete(llm, messages, temperature, 2048, stream=True)
+                for part in stream:
+                    delta = part["choices"][0].get("delta", {})
+                    piece = delta.get("content") or ""
+                    if piece and "</think>" in piece:
+                        piece = piece.split("</think>")[-1]
+                    if piece:
+                        loop.call_soon_threadsafe(queue.put_nowait, ("t", piece))
             loop.call_soon_threadsafe(queue.put_nowait, ("done", ""))
         except Exception as e:
             loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))

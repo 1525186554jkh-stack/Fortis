@@ -1,5 +1,5 @@
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 SeverityLevel = Literal["Critical", "High", "Medium", "Low", "Informational"]
 FrameworkName = Literal[
@@ -27,7 +27,18 @@ class Finding(BaseModel):
     framework: Optional[FrameworkName] = None
     control_id: Optional[str] = None
     remediation: str
+    @field_validator("framework", mode="before")
+    @classmethod
+    def normalize_framework(cls, v):
+        if v is None or not isinstance(v, str):
+            return v
 
+        cleaned = v.strip().upper().replace(" ", "_").replace("/", "_")
+
+        if cleaned == "NIST_800_53":
+            return "NIST_800-53"
+
+        return cleaned
 
 class SecurityReport(BaseModel):
     title: str

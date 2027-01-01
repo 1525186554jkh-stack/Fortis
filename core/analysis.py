@@ -32,7 +32,6 @@ from .reports.schema import SecurityReport, FrameworkName
 from .structured import is_valid_mermaid
 
 logger = logging.getLogger(__name__)
-
 FRAMEWORK_PROBE_QUERIES = [
     "security vulnerability weakness misconfiguration",
     "access control authentication authorization",
@@ -80,6 +79,10 @@ not supported by the evidence.
 in the executive summary.
 - Map to a framework control only when there's a clear match; otherwise use null.
 - evidence must quote or closely paraphrase the specific excerpt that triggered the finding.
+- Keep evidence short: maximum 200 characters.
+- Quote only the single most relevant line or snippet.
+- Do NOT paste entire files, full JSON blocks, or escaped IAM statements.
+- Keep description and remediation to 1-2 concise sentences each.
 - diagram: include ONLY if the reviewed documents clearly describe a system architecture or \
 data flow. Must be a simple mermaid flowchart TD or flowchart LR block source (no fences \
 inside the JSON string, no @{...} shape syntax, quoted labels, under ~15 nodes). Otherwise null.
@@ -204,32 +207,37 @@ def _engagement_header(engagement_id: str) -> str:
     )
 
 
-async def _call_json(system_prompt: str, user_content: str) -> Dict:
+async def _call_json(
+    system_prompt: str,
+    user_content: str,
+) -> Dict:
     try:
-        return await _call_json_once(system_prompt, user_content)
+        return await _call_json_once(
+            system_prompt, user_content
+        )
     except (json.JSONDecodeError, ValueError):
         logger.warning("Malformed analysis JSON; retrying once")
-    try:
-        return await _call_json_once(system_prompt, user_content)
-    except (json.JSONDecodeError, ValueError):
-        logger.error("Model returned invalid JSON twice")
-        raise ValueError("Analysis model returned malformed output. Try again.")
+        concise_prompt = system_prompt + (
+            "\nReturn compact JSON only; shorten every field "
+            "and close all braces."
+        )
+        return await _call_json_once(
+            concise_prompt, user_content
+        )
 
-
-async def _call_json_once(system_prompt: str, user_content: str) -> Dict:
+async def _call_json_once(
+    system_prompt: str,
+    user_content: str,
+) -> Dict:
     raw = await chat(
-        [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
         temperature=0.1,
         json_mode=True,
     )
-    try:
-        return _parse_json_response(raw)
-    except (json.JSONDecodeError, ValueError) as e:
-        logger.error(
-            "JSON parse failed: %s | len=%d | head=%r | tail=%r",
-            e, len(raw), raw[:300], raw[-300:]
-        )
-        raise
+    return _parse_json_response(raw)
 
 
 def _parse_json_response(text: str) -> Dict:
@@ -268,10 +276,11 @@ async def _generate_flat(engagement_id: str, focus_instructions: str) -> Securit
     if focus_instructions:
         user_content += f"\n\n=== Additional client instructions ===\n{focus_instructions}"
 
-    data = await _call_json(FLAT_SYSTEM_PROMPT, user_content)
+    data = await _call_json(
+        FLAT_SYSTEM_PROMPT,
+        user_content,
+    )
     return SecurityReport.model_validate(data)
-
-
 # ---- Map-reduce path (large engagements) ---------------------------------
 
 def _effective_batch_tokens() -> int:
@@ -295,7 +304,10 @@ async def _map_document(filename: str, batches: List[List[str]]) -> Tuple[List[D
 
     for batch_num, batch in enumerate(batches, start=1):
         content = f"=== {filename} (batch {batch_num}/{len(batches)}) ===\n\n" + "\n\n".join(batch)
-        data = await _call_json(MAP_SYSTEM_PROMPT, content)
+        data = await _call_json(
+            MAP_SYSTEM_PROMPT,
+            content,
+        )
         for finding in data.get("findings", []):
             finding.setdefault("source_file", filename)
             all_findings.append(finding)
@@ -335,7 +347,10 @@ async def _generate_map_reduce(engagement_id: str, focus_instructions: str) -> S
         reduce_parts.append(f"=== Additional client instructions ===\n{focus_instructions}")
 
     user_content = "\n\n".join(reduce_parts)
-    data = await _call_json(REDUCE_SYSTEM_PROMPT, user_content)
+    data = await _call_json(
+        REDUCE_SYSTEM_PROMPT,
+        user_content,
+    )
     return SecurityReport.model_validate(data)
 
 

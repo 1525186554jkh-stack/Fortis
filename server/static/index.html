@@ -645,10 +645,26 @@ async function send() {
     if (!resp.body) throw new Error('No response body');
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
+    const isReport = resp.headers.get('X-Fortis-Report') === 'heartbeat';
+    let dots = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      acc += dec.decode(value, { stream: true });
+      let chunk = dec.decode(value, { stream: true });
+
+if (isReport && !acc) {
+  const match = chunk.match(/^\.+/);
+  if (match) {
+    dots += match[0].length;
+    if (bubble) {
+      bubble.textContent = 'Generating report' + '.'.repeat((dots - 1) % 3 + 1);
+    }
+    chunk = chunk.slice(match[0].length);
+  }
+  if (!chunk) continue;
+}
+
+acc += chunk;
       if (bubble) {
         bubble.innerHTML = renderMd(acc) + '<span style="opacity:.5">▍</span>';
         enhanceMermaid(bubble);

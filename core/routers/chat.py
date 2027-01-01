@@ -1,9 +1,10 @@
+import asyncio
 from typing import List, Dict, Optional
-
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-
+import logging
+from .. import vectorstore
 from .. import rag, store
 from .. import report_intent as ri
 from ..config import settings
@@ -14,14 +15,15 @@ from .report import generate_report_result
 from engine import chat, chat_stream
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+logger = logging.getLogger(__name__)
 
+HEARTBEAT_INTERVAL = 10.0
 
 class ChatRequest(BaseModel):
     engagement_id: str
     message: str
     history: Optional[List[Dict[str, str]]] = None
     role: Optional[str] = None
-
 
 def _require_engagement(engagement_id: str) -> None:
     if not store.get_engagement(engagement_id):
@@ -37,6 +39,39 @@ async def _persist_turn(engagement_id: str, user_text: str, assistant_text: str)
     except Exception:
         pass
 
+async def _report_stream(req: ChatRequest, fmt: str):
+    task = asyncio.create_task(
+        generate_report_result(req.engagement_id, fmt, req.message)
+    )
+    try:
+        yield "."
+        while not task.done():
+            done, _ = await asyncio.wait(
+                {task}, timeout=HEARTBEAT_INTERVAL
+            )
+            if not done:
+                yield "."
+
+        result = task.result()
+        if "error" in result:
+            logger.warning(
+                "Report failed (status %s)", result.get("status")
+            )
+            yield "Report generation failed."
+            return
+
+        reply = ri.format_report_reply(result, ri.is_stub_backend())
+        await _persist_turn(req.engagement_id, req.message, reply)
+        yield reply
+
+    except Exception as exc:
+        logger.error("Report failed (%s)", type(exc).__name__)
+        yield "Unexpected report generation error."
+
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 async def run_structured_turn(engagement_id: str, message: str, history, intent: str, role: Optional[str] = None) -> str:
     if role is not None and role not in ROLE_PRESETS:
@@ -102,14 +137,21 @@ async def chat_stream_endpoint(req: ChatRequest):
                 await _persist_turn(req.engagement_id, req.message, reply)
                 yield reply
             return StreamingResponse(gate_generator(), media_type="text/plain")
-        result = await generate_report_result(req.engagement_id, fmt, req.message)
-        if "error" in result:
-            raise HTTPException(result.get("status", 400), result["error"])
-        reply = ri.format_report_reply(result, ri.is_stub_backend())
-        await _persist_turn(req.engagement_id, req.message, reply)
-        async def generator():
-            yield reply
-        return StreamingResponse(generator(), media_type="text/plain")
+        if not vectorstore.list_engagement_files(req.engagement_id):
+            raise HTTPException(
+                400,
+                "No documents have been uploaded for this engagement yet."
+            )
+
+        return StreamingResponse(
+            _report_stream(req, fmt),
+            media_type="text/plain",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Fortis-Report": "heartbeat",
+            },
+        )
     role = req.role if req.role in ROLE_PRESETS else None
     retrieval_query = await condense_query(req.history, req.message, settings.rag_level)
     intent = detect_structured_output_request(req.message)
